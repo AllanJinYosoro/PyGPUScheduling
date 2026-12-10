@@ -25,7 +25,7 @@ uv sync --locked --extra progress
 在其他项目中安装：
 
 ```bash
-uv add "pygpu-scheduling>=0.2.0,<0.3.0"
+uv add "pygpu-scheduling>=1.0.0,<2.0.0"
 ```
 
 GitHub 固定 tag 接入及本地联调方式见[维护指南](https://github.com/AllanJinYosoro/PyGPUScheduling/blob/main/docs/maintaining.md#业务仓库接入)。

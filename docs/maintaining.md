@@ -78,7 +78,7 @@ uv add git+https://github.com/AllanJinYosoro/PyGPUScheduling.git --tag v1.0.0
 
 ## 当前交接状态
 
-- `0.2.0` 已于 2026-11-11 发布：[PyPI](https://pypi.org/project/pygpu-scheduling/0.2.0/)、[GitHub Release](https://github.com/AllanJinYosoro/PyGPUScheduling/releases/tag/v0.2.0)。tag 固定于 `3dc9c0d`。
-- 50 项测试、Python 3.11–3.14 [CI](https://github.com/AllanJinYosoro/PyGPUScheduling/actions/runs/42979613982)、[发布](https://github.com/AllanJinYosoro/PyGPUScheduling/actions/runs/42979923381)及正式 PyPI 隔离安装验证通过；两个分发文件的 SHA256 均与 CI 产物一致。
+- `1.0.0` 已于 2026-12-10 发布至 [PyPI](https://pypi.org/project/pygpu-scheduling/1.0.0/) 和 [GitHub Releases](https://github.com/AllanJinYosoro/PyGPUScheduling/releases/tag/v1.0.0)。标签 `v1.0.0` 指向 `ae20dae`。
+- 55 项本地测试、Python 3.11–3.14 [CI](https://github.com/AllanJinYosoro/PyGPUScheduling/actions/runs/48476496146)、[发布工作流](https://github.com/AllanJinYosoro/PyGPUScheduling/actions/runs/48476647291)及正式 PyPI 隔离安装验证通过。PyPI 的 wheel 和 sdist 的 SHA256 均与发布工作流产物一致。
+- GPU 实机验证覆盖运行时禁用、强制中断后跨卡重新排队及解禁，10 个 CUDA 休眠任务全部完成。
 - 自动读取状态格式 1 并保存为格式 2，兼容边界见 [API 与恢复协议](api.md#状态与恢复)。
-- 测试覆盖真实 CPU 子进程和模拟 GPU，尚未完成 GPU 实机验证。下游业务仓库迁移另行处理。

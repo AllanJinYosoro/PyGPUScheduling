@@ -59,7 +59,7 @@ GPU 任务通过 `resources=ResourceRequest("cuda", 4096)` 声明 4096 MiB 预�
 - 生命周期处理器与可选产物检查；恢复时自动重算失效任务及其后继。
 - 持久化任务状态，完成事件按至少一次语义重放。
 
-当前提供单机本地子进程执行，不包含多机、抢占或单任务多卡调度。预算账本属于单个调度实例；跨实例不会合并预算。更完整的约束见[API 与恢复协议](https://github.com/AllanJinYosoro/PyGPUScheduling/blob/main/docs/api.md)。
+当前提供单机本地子进程执行，支持运行中调整并发，不包含多机或单任务多卡调度。预算账本属于单个调度实例；跨实例不会合并预算。更完整的约束见[API 与恢复协议](https://github.com/AllanJinYosoro/PyGPUScheduling/blob/main/docs/api.md)。
 
 ## 文档与示例
 

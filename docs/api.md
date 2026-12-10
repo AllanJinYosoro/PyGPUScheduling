@@ -140,3 +140,21 @@ GPU 筛选同时遵守父进程 `CUDA_VISIBLE_DEVICES`。多卡可选时优先�
 ## 进度
 
 核心设置 `TASK_PROGRESS_FILE`。worker 可向对应路径原子写入 JSON，字段为 `current`、`total`、`phase`、`unit`。没有上报时显示初始化状态。TTY 且安装 `tqdm` 时使用交互式显示，其余情况输出状态和心跳日志。
+
+## 运行时调整并发
+
+在同一台机器、同一用户的另一个终端运行：
+
+```bash
+pygpu-scheduling list
+pygpu-scheduling status runs/train
+pygpu-scheduling resize runs/train 8
+pygpu-scheduling resize runs/train 3 --mode smooth
+pygpu-scheduling resize runs/train 3 --mode force
+```
+
+命令接受 list 中的实例 ID 或创建 Scheduler 时使用的运行目录。相对目录按当前终端解析。list 通过用户私有目录中的 Unix 套接字查询在线实例，忙于处理请求的实例可能暂时显示 busy。环境禁止本地套接字时，调度器提示控制不可用并继续执行任务。
+
+目标值是当前实例的 CPU 和 GPU worker 总数上限，必须为正整数，仅在本次 run 中生效。扩容后仍按依赖和资源预算派发。默认 smooth 让现有任务自然结束，超过目标时暂停补位。force 从最近启动的尝试开始终止进程组，释放资源并重新排队，保留尝试目录，中断不消耗失败重试。再次执行从新的尝试目录开始，恢复计算进度由业务处理器负责。resize 回执给出处理请求时的运行数、目标和实际中断的任务 ID。
+
+终端总览显示 running 和 target。smooth 等待数等于超过目标的 worker 数，先退出的 worker 先释放位置。存活任务保留 slot 编号，空闲行随目标增减；force 停止任务时显示 stopping。

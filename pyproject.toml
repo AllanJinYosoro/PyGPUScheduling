@@ -17,6 +17,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+pygpu-scheduling = "task_scheduling.control:main"
+
 [project.urls]
 Source = "https://github.com/AllanJinYosoro/PyGPUScheduling"
 Issues = "https://github.com/AllanJinYosoro/PyGPUScheduling/issues"

@@ -1,4 +1,3 @@
-from contextlib import ExitStack
 from dataclasses import dataclass
 import shutil
 import sys
@@ -45,44 +44,42 @@ class TaskProgress:
         self.interactive = self.stream.isatty()
         self.started = time.monotonic()
         self.initial_completed = sum(record["status"] == "complete" for record in records)
-        self.slot_ids: list[int | None] = [None] * slots
+        self.slot_ids: dict[int, int] = {}
         self.lines: list = []
         self.last_signature = None
         self.last_printed = float("-inf")
-        self.stack = ExitStack()
 
     def __enter__(self):
         try:
             from tqdm.auto import tqdm
         except ImportError:
             self.interactive = False
-        if self.interactive:
-            try:
-                for position in range(self.slots + 2):
-                    self.lines.append(self.stack.enter_context(tqdm(
-                        total=0, bar_format="{desc}", position=position,
-                        leave=position == 0, dynamic_ncols=True, file=self.stream,
-                    )))
-            except BaseException:
-                self.stack.close()
-                raise
+        else:
+            self._tqdm = tqdm
         return self
 
     def __exit__(self, *exception):
-        return self.stack.__exit__(*exception)
+        for line in reversed(self.lines):
+            line.close()
 
     def snapshot(self, workers: list[WorkerStatus], event: str, *, now: float,
-                 width: int) -> list[str]:
+                 width: int, stopping: bool = False) -> list[str]:
         by_id = {worker.identifier: worker for worker in workers}
-        self.slot_ids = [identifier if identifier in by_id else None for identifier in self.slot_ids]
-        for worker in workers:
-            if worker.identifier not in self.slot_ids:
-                self.slot_ids[self.slot_ids.index(None)] = worker.identifier
+        self.slot_ids = {identifier: slot for identifier, slot in self.slot_ids.items() if identifier in by_id}
+        count = max(self.slots, len(workers))
+        occupied = set(self.slot_ids.values())
+        free = iter(slot for slot in range(1, count + 1) if slot not in occupied)
+        for identifier in by_id:
+            if identifier not in self.slot_ids:
+                self.slot_ids[identifier] = next(free)
+        rows = {slot: by_id[identifier] for identifier, slot in self.slot_ids.items()}
+        for _ in range(count - len(rows)):
+            rows[next(free)] = None
 
         completed = sum(record["status"] == "complete" for record in self.records)
         failed = sum(record["status"] in {"failed", "blocked"} for record in self.records)
         pending = sum(record["status"] == "pending" for record in self.records)
-        retries = sum(max(0, len(record.get("attempts", [])) - 1) for record in self.records)
+        retries = sum(max(0, sum(a.status != "interrupted" for a in record.get("attempts", [])) - 1) for record in self.records)
         total = len(self.records)
         elapsed = max(0, now - self.started)
         fresh_completed = completed - self.initial_completed
@@ -95,31 +92,38 @@ class TaskProgress:
             eta = "estimating"
         count = f"{self.label} {completed}/{total}"
         fraction = completed / total if total else 1
-        tail = (f" {fraction:.0%} | run{len(workers)}/{self.slots} wait{pending} fail{failed} retry{retries}"
+        waiting = len(workers) - self.slots
+        resize = f" {'force' if stopping else 'smooth'}: waiting {waiting}" if waiting > 0 else ""
+        tail = (f" {fraction:.0%} | running {len(workers)} target {self.slots}{resize} wait{pending} fail{failed} retry{retries}"
                 f" | t{duration(elapsed)} ETA {eta}")
         filled = int(20 * fraction)
         bar = " [" + "#" * filled + "-" * (20 - filled) + "]"
         header = count + (bar if len(count + bar + tail) <= width else "") + tail
         result = [header]
-        for index, identifier in enumerate(self.slot_ids, start=1):
-            if identifier is None:
+        for index, worker in sorted(rows.items()):
+            if worker is None:
                 result.append(f"Slot {index} | idle")
                 continue
-            worker = by_id[identifier]
             budget = f" budget{worker.memory_mib / 1024:g}GiB" if worker.memory_mib else ""
             result.append(
-                f"Slot {index} | {worker.device} PID{worker.pid}{budget} | {self.label} {identifier:03d} | "
+                f"Slot {index} | {worker.device} PID{worker.pid}{budget} | {self.label} {worker.identifier:03d} | "
                 f"try{worker.attempt}/{worker.max_attempts or self.max_attempts} | {worker.unit}{worker.current}/{worker.total} | "
                 f"{worker.phase} | elapsed {duration(now - worker.started)}"
             )
         result.append("Latest: " + " ".join(event.split()))
         return [line if len(line) <= width else line[:max(0, width - 3)] + "..." for line in result]
 
-    def render(self, workers: list[WorkerStatus], event: str) -> None:
+    def render(self, workers: list[WorkerStatus], event: str, *, stopping: bool = False) -> None:
         now = time.monotonic()
         width = max(20, shutil.get_terminal_size(fallback=(120, 24)).columns) if self.interactive else 160
-        frame = self.snapshot(workers, event, now=now, width=width)
+        frame = self.snapshot(workers, event, now=now, width=width, stopping=stopping)
         if self.interactive:
+            while len(self.lines) > len(frame):
+                self.lines.pop().close()
+            while len(self.lines) < len(frame):
+                position = len(self.lines)
+                self.lines.append(self._tqdm(total=0, bar_format="{desc}", position=position,
+                                             leave=position == 0, dynamic_ncols=True, file=self.stream))
             for line, text in zip(self.lines, frame):
                 line.set_description_str(text, refresh=False)
                 line.refresh()

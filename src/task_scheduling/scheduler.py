@@ -12,6 +12,7 @@ import tempfile
 import time
 from typing import Callable, Iterable, TextIO
 
+from .control import control_socket, serve
 from .gpu import GPU, GPUQueryError, visible_devices
 from .memory import MemoryPool
 from .policy import Scheduling
@@ -95,7 +96,7 @@ class Scheduler:
     def __exit__(self, *exception) -> None:
         try:
             if self._running:
-                self._interrupt_running()
+                self._interrupt_running(list(self._running))
                 self._save()
         finally:
             session, self._session = self._session, None
@@ -236,8 +237,10 @@ class Scheduler:
         deadline = time.monotonic() + self.policy.wait_seconds
         display_records = [{"status": record.status, "attempts": record.current_attempts}
                            for record in self._records.values()]
-        with TaskProgress(display_records, self.policy.max_parallel_tasks, self.policy.max_retries,
-                          label=self.label) as progress:
+        self._target = self.policy.max_parallel_tasks
+        with control_socket(self.root) as server, TaskProgress(
+            display_records, self._target, self.policy.max_retries, label=self.label
+        ) as progress:
             try:
                 while self._has_work():
                     now = time.monotonic()
@@ -246,6 +249,8 @@ class Scheduler:
                         deadline = now + self.policy.wait_seconds
                     self._block_dependents()
                     self._deliver_events()
+                    if server is not None:
+                        serve(server, lambda request: self._control(request, progress))
                     self._start_tasks(devices, now)
                     if self._pending() and not self._running:
                         self._check_wait(now, deadline)
@@ -255,7 +260,7 @@ class Scheduler:
                     if self._has_work():
                         time.sleep(1)
             finally:
-                self._interrupt_running()
+                self._interrupt_running(list(self._running))
                 self._save()
         self._deliver_events()
         return self.tasks
@@ -401,7 +406,7 @@ class Scheduler:
 
     def _start_tasks(self, devices: list[GPU] | None, now: float) -> None:
         for record in self._ready():
-            if len(self._running) >= self.policy.max_parallel_tasks:
+            if len(self._running) >= self._target:
                 break
             gpu, lock = None, None
             if record.spec.resources.device == "cuda":
@@ -410,9 +415,9 @@ class Scheduler:
                 gpu, lock = self._acquire_gpu(record, now)
                 if gpu is None:
                     continue
-            self._launch(record, gpu, lock, now)
+            self._launch(record, gpu, lock)
 
-    def _launch(self, record: TaskRecord, gpu: GPU | None, lock: TextIO | None, now: float) -> None:
+    def _launch(self, record: TaskRecord, gpu: GPU | None, lock: TextIO | None) -> None:
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", record.spec.name)[:80]
         directory = self.root / f"{record.sequence:03d}-{name}" / f"{len(record.attempts) + 1:04d}"
         process = None
@@ -431,7 +436,7 @@ class Scheduler:
             record.attempts[-1].pid = process.pid
             if gpu is not None:
                 self.memory.started(record.sequence, process.pid)
-            self._running[record.spec.id] = RunningTask(process, gpu, lock, directory, now)
+            self._running[record.spec.id] = RunningTask(process, gpu, lock, directory, time.monotonic())
         except BaseException:
             if process is not None:
                 self.runtime.stop(process)
@@ -451,8 +456,34 @@ class Scheduler:
             running.lock.close()
         del self._running[identifier]
 
-    def _interrupt_running(self) -> None:
-        for identifier, running in list(self._running.items()):
+    def _control(self, request: dict, progress: TaskProgress) -> dict:
+        command = request.get("command")
+        interrupted = []
+        if command == "resize":
+            target = request.get("target")
+            mode = request.get("mode", "smooth")
+            self._target = progress.slots = target
+            if mode == "force":
+                while len(self._running) > target:
+                    self._finish_tasks(None, time.monotonic())
+                    if len(self._running) <= target:
+                        break
+                    newest = max(reversed(self._running), key=lambda key: self._running[key].started)
+                    self._event = f"Stopping {newest}"
+                    self._render(progress, stopping=newest)
+                    self._interrupt_running([newest])
+                    self._save()
+                    interrupted.append(newest)
+            self._event = f"Resize {mode} target {target}"
+            if interrupted:
+                self._event += f" | requeued {', '.join(interrupted)}"
+        running = len(self._running)
+        return {"label": self.label, "root": str(self.root), "running": running, "target": self._target,
+                "state": "smooth" if running > self._target else "active", "interrupted": interrupted}
+
+    def _interrupt_running(self, identifiers: list[str]) -> None:
+        for identifier in identifiers:
+            running = self._running[identifier]
             self.runtime.stop(running.process)
             self._release(identifier, running)
             record = self._records[identifier]
@@ -492,7 +523,7 @@ class Scheduler:
         if now > deadline:
             raise TimeoutError("No eligible GPU became available before timeout")
 
-    def _render(self, progress: TaskProgress) -> None:
+    def _render(self, progress: TaskProgress, stopping: str | None = None) -> None:
         workers = []
         for identifier, running in self._running.items():
             state = {"current": 0, "total": 0, "phase": "initializing", "unit": "step"}
@@ -504,6 +535,6 @@ class Scheduler:
             workers.append(WorkerStatus(record.sequence, running.process.pid,
                 "CPU" if running.gpu is None else f"GPU{running.gpu.index}",
                 sum(attempt.status != "interrupted" for attempt in record.current_attempts),
-                state["current"], state["total"], f"{record.spec.name} {state['phase']}", running.started,
+                state["current"], state["total"], f"{record.spec.name} {'stopping' if identifier == stopping else state['phase']}", running.started,
                 state["unit"], record.spec.resources.memory_mib, self._policy(record).max_retries + 1))
-        progress.render(workers, f"{self.memory.summary()}; {self._event}" if self.memory.devices else self._event)
+        progress.render(workers, f"{self.memory.summary()}; {self._event}" if self.memory.devices else self._event, stopping=stopping is not None)

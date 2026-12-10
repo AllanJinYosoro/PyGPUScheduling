@@ -2,17 +2,15 @@ from collections import Counter, deque
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict, dataclass
-import fcntl
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import time
-from typing import Callable, Iterable, TextIO
+from typing import Callable, Iterable
 
-from .control import ControlError, control_socket, serve
+from .control import ControlError, control_socket, instance_id, serve
+from .coordination import DeviceLedger, Lease
 from .gpu import GPU, GPUQueryError, matches_device
 from .memory import MemoryPool
 from .policy import Scheduling
@@ -29,7 +27,7 @@ from .task import (
 class RunningTask:
     process: subprocess.Popen
     gpu: GPU | None
-    lock: TextIO | None
+    lease: Lease | None
     directory: Path
     started: float
     missing: int = 0
@@ -42,6 +40,7 @@ class Scheduler:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", lock_namespace):
             raise ValueError("Lock namespace must contain only letters, digits, underscores and hyphens")
         self.root = Path(root).resolve()
+        self._instance_id = instance_id(self.root)
         self.policy = policy or Scheduling()
         self.runtime = runtime or LocalRuntime()
         self.label = label
@@ -387,35 +386,37 @@ class Scheduler:
         self._event = f"{record.spec.name}: {assessment.message}; {'retry queued' if retry else 'failed'}"
         self._save()
 
-    def _acquire_gpu(self, record: TaskRecord, now: float) -> tuple[GPU | None, TextIO | None]:
+    def _acquire_gpu(self, record: TaskRecord, now: float) -> tuple[GPU | None, Lease | None]:
         last_gpu = record.attempts[-1].gpu if record.attempts else None
         for gpu in self.memory.candidates(record.spec.resources.memory_mib, self._cooldown,
                                           self._quarantined, now, last_gpu):
-            path = Path(tempfile.gettempdir()) / f"{self.lock_namespace}-{os.getuid()}-{gpu.uuid}.lock"
-            handle = path.open("a")
             try:
-                fcntl.flock(handle, (fcntl.LOCK_EX if self.policy.require_idle else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-            except BlockingIOError:
-                handle.close()
-                continue
-            self.memory.reserve(record.sequence, gpu, record.spec.resources.memory_mib)
-            return gpu, handle
+                lease = DeviceLedger(gpu.uuid).acquire(
+                    self.runtime.discover, self._instance_id, record.spec.resources.memory_mib,
+                    self.policy.memory_margin_mib, self.policy.require_idle, self.lock_namespace,
+                )
+            except GPUQueryError as error:
+                self._query_error = str(error)
+                return None, None
+            if lease is not None:
+                self.memory.reserve(record.sequence, gpu, record.spec.resources.memory_mib)
+                return gpu, lease
         return None, None
 
     def _start_tasks(self, devices: list[GPU] | None, now: float) -> None:
         for record in self._ready():
             if len(self._running) >= self._target:
                 break
-            gpu, lock = None, None
+            gpu, lease = None, None
             if record.spec.resources.device == "cuda":
                 if devices is None:
                     continue
-                gpu, lock = self._acquire_gpu(record, now)
+                gpu, lease = self._acquire_gpu(record, now)
                 if gpu is None:
                     continue
-            self._launch(record, gpu, lock)
+            self._launch(record, gpu, lease)
 
-    def _launch(self, record: TaskRecord, gpu: GPU | None, lock: TextIO | None) -> None:
+    def _launch(self, record: TaskRecord, gpu: GPU | None, lease: Lease | None) -> None:
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", record.spec.name)[:80]
         directory = self.root / f"{record.sequence:03d}-{name}" / f"{len(record.attempts) + 1:04d}"
         process = None
@@ -428,19 +429,20 @@ class Scheduler:
             directory.mkdir(parents=True)
             command = self._handler(record).prepare(self._context(record))
             inherited = (*self.inherited_fds, self._lock_fd)
-            if lock is not None:
-                inherited = (*inherited, lock.fileno())
+            if lease is not None:
+                inherited = (*inherited, lease.record.fileno(), lease.legacy.fileno())
             process = self.runtime.launch(command, directory, gpu, inherited)
             record.attempts[-1].pid = process.pid
             if gpu is not None:
+                lease.started(process.pid)
                 self.memory.started(record.sequence, process.pid)
-            self._running[record.spec.id] = RunningTask(process, gpu, lock, directory, time.monotonic())
+            self._running[record.spec.id] = RunningTask(process, gpu, lease, directory, time.monotonic())
         except BaseException:
             if process is not None:
                 self.runtime.stop(process)
             self.memory.release(record.sequence)
-            if lock is not None:
-                lock.close()
+            if lease is not None:
+                lease.resources.close()
             record.status = "pending"
             record.attempts[-1].status = "interrupted"
             raise
@@ -450,8 +452,8 @@ class Scheduler:
 
     def _release(self, identifier: str, running: RunningTask) -> None:
         self.memory.release(self._records[identifier].sequence)
-        if running.lock is not None:
-            running.lock.close()
+        if running.lease is not None:
+            running.lease.resources.close()
         del self._running[identifier]
 
     def _control(self, request: dict, progress: TaskProgress) -> dict:
@@ -495,6 +497,15 @@ class Scheduler:
                   "gpus": [{"index": gpu.index, "uuid": gpu.uuid, "running": counts[gpu.uuid],
                             "banned": gpu.uuid in self.memory.banned}
                            for gpu in sorted(devices.values(), key=lambda gpu: gpu.index)]}
+        if command == "status":
+            for row in result["gpus"]:
+                gpu = devices[row["uuid"]]
+                ledger = DeviceLedger(gpu.uuid)
+                with ledger.locked():
+                    pending, _ = ledger.pending(gpu)
+                own = pending[self._instance_id]
+                row.update(local_pending_mib=own, peer_pending_mib=pending.total() - own,
+                           available_mib=max(0, gpu.free_mib - self.policy.memory_margin_mib - pending.total()))
         if command == "unban":
             result["unbanned"] = cleared
         return result

@@ -14,8 +14,8 @@ class ControlError(ValueError):
     pass
 
 
-def registry() -> Path:
-    directory = Path("/tmp") / f"pygpu-scheduling-{os.getuid()}"
+def registry(name: str = "pygpu-scheduling") -> Path:
+    directory = Path("/tmp") / f"{name}-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:

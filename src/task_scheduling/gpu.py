@@ -33,17 +33,7 @@ def _query(fields: str, kind: str) -> str:
     return result.stdout
 
 
-def discover() -> list[GPU]:
-    devices = []
-    for row in csv.reader(io.StringIO(_query("index,uuid,memory.free", "gpu"))):
-        try:
-            index, uuid, free = [part.strip() for part in row]
-            if uuid.startswith("GPU-"):
-                devices.append(GPU(int(index), uuid, int(free)))
-        except (ValueError, TypeError):
-            continue
-    if not devices:
-        raise GPUQueryError("nvidia-smi returned no healthy GPU records")
+def _process_memory() -> dict[str, dict[int, int]]:
     processes = {}
     for row in csv.reader(io.StringIO(_query("gpu_uuid,pid,used_gpu_memory", "compute-apps"))):
         if len(row) == 3 and row[0].strip().startswith("GPU-"):
@@ -57,7 +47,29 @@ def discover() -> list[GPU]:
                 raise GPUQueryError("could not determine GPU process memory") from None
         elif row and any(part.strip() for part in row) and row[0].strip() != "No running processes found":
             raise GPUQueryError("could not parse GPU compute-process occupancy")
-    return [GPU(g.index, g.uuid, g.free_mib, g.uuid in processes, processes.get(g.uuid, {})) for g in devices]
+    return processes
+
+
+def discover() -> list[GPU]:
+    before = _process_memory()
+    devices = []
+    for row in csv.reader(io.StringIO(_query("index,uuid,memory.free", "gpu"))):
+        try:
+            index, uuid, free = [part.strip() for part in row]
+            if uuid.startswith("GPU-"):
+                devices.append(GPU(int(index), uuid, int(free)))
+        except (ValueError, TypeError):
+            continue
+    if not devices:
+        raise GPUQueryError("nvidia-smi returned no healthy GPU records")
+    after = _process_memory() if before else {}
+    result = []
+    for gpu in devices:
+        first = before.get(gpu.uuid, {})
+        last = after.get(gpu.uuid, {})
+        usage = {pid: min(used, last.get(pid, 0)) for pid, used in first.items()}
+        result.append(GPU(gpu.index, gpu.uuid, gpu.free_mib, bool(first or last), usage))
+    return result
 
 
 def matches_device(gpu: GPU, token: int | str) -> bool:

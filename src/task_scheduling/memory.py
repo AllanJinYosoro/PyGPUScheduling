@@ -10,6 +10,9 @@ class Reservation:
     memory_mib: int
     pid: int | None = None
 
+    def pending(self, gpu: GPU) -> int:
+        return max(0, self.memory_mib - gpu.process_memory_mib.get(self.pid, 0))
+
 
 class MemoryPool:
     def __init__(self, policy: Scheduling):
@@ -29,7 +32,7 @@ class MemoryPool:
                     self.banned[gpu.uuid] = gpu
 
     def available(self, gpu: GPU) -> int:
-        reserved = sum(max(0, reservation.memory_mib - gpu.process_memory_mib.get(reservation.pid, 0))
+        reserved = sum(reservation.pending(gpu)
                        for reservation in self.reservations.values() if reservation.gpu_uuid == gpu.uuid)
         return max(0, gpu.free_mib - self.policy.memory_margin_mib - reserved)
 

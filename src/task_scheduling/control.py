@@ -10,6 +10,10 @@ import stat
 import warnings
 
 
+class ControlError(ValueError):
+    pass
+
+
 def registry() -> Path:
     directory = Path("/tmp") / f"pygpu-scheduling-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -53,16 +57,13 @@ def serve(server, handle):
                     request = json.loads(source.readline(1024))
                 if not isinstance(request, dict):
                     raise ValueError("Expected a command object")
-                if request.get("command") not in ("status", "resize"):
-                    raise ValueError("Unknown control command")
-                if request["command"] == "resize":
-                    target = request.get("target")
-                    if type(target) is not int or target < 1 or request.get("mode", "smooth") not in ("smooth", "force"):
-                        raise ValueError("Expected a positive target and mode smooth or force")
             except (ValueError, OSError, RecursionError) as error:
                 reply = {"error": str(error)}
             else:
-                reply = handle(request)
+                try:
+                    reply = handle(request)
+                except ControlError as error:
+                    reply = {"error": str(error)}
             try:
                 client.sendall(json.dumps(reply).encode())
             except OSError:
@@ -74,7 +75,7 @@ def query(path, request):
         client.settimeout(5)
         client.connect(str(path))
         client.sendall(json.dumps(request).encode() + b"\n")
-        if request["command"] == "resize":
+        if request["command"] in ("resize", "ban"):
             client.settimeout(None)
         with client.makefile("rb") as source:
             result = json.load(source)
@@ -91,7 +92,16 @@ def main():
     resize = commands.add_parser("resize")
     resize.add_argument("instance")
     resize.add_argument("target", type=int)
-    resize.add_argument("--mode", choices=("smooth", "force"), default="smooth")
+    ban = commands.add_parser("ban")
+    ban.add_argument("instance")
+    ban.add_argument("device")
+    for command in (ban, resize):
+        command.add_argument("--mode", choices=("smooth", "force"), default="smooth")
+    unban = commands.add_parser("unban")
+    unban.add_argument("instance")
+    device = unban.add_mutually_exclusive_group(required=True)
+    device.add_argument("device", nargs="?")
+    device.add_argument("--all", action="store_true")
     args = parser.parse_args()
     try:
         directory = registry()

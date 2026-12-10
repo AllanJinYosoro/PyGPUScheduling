@@ -60,7 +60,7 @@ def discover() -> list[GPU]:
     return [GPU(g.index, g.uuid, g.free_mib, g.uuid in processes, processes.get(g.uuid, {})) for g in devices]
 
 
-def _matches(gpu: GPU, token: int | str) -> bool:
+def matches_device(gpu: GPU, token: int | str) -> bool:
     return str(gpu.index) == str(token) or (
         isinstance(token, str) and token.startswith("GPU-") and gpu.uuid.startswith(token)
     )
@@ -71,9 +71,9 @@ def visible_devices(devices: list[GPU], policy: Scheduling) -> list[GPU]:
     visible_tokens = None if visible is None else [part.strip() for part in visible.split(",")]
     result = []
     for gpu in devices:
-        if visible_tokens is not None and not any(_matches(gpu, token) for token in visible_tokens):
+        if visible_tokens is not None and not any(matches_device(gpu, token) for token in visible_tokens):
             continue
-        if policy.allowed_gpus is not None and not any(_matches(gpu, token) for token in policy.allowed_gpus):
+        if policy.allowed_gpus is not None and not any(matches_device(gpu, token) for token in policy.allowed_gpus):
             continue
         result.append(gpu)
     return result

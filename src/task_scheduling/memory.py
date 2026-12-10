@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 
-from .gpu import GPU, eligible, visible_devices
+from .gpu import GPU, eligible, matches_device, visible_devices
 from .policy import Scheduling
 
 
@@ -13,12 +13,20 @@ class Reservation:
 
 class MemoryPool:
     def __init__(self, policy: Scheduling):
-        self.policy = policy
+        self.initial_allowed = policy.allowed_gpus
+        self.policy = replace(policy, allowed_gpus=None)
+        self.known: set[str] = set()
+        self.banned: dict[str, GPU] = {}
         self.devices: list[GPU] = []
         self.reservations: dict[int, Reservation] = {}
 
     def refresh(self, devices: list[GPU]) -> None:
         self.devices = visible_devices(devices, self.policy)
+        for gpu in self.devices:
+            if gpu.uuid not in self.known:
+                self.known.add(gpu.uuid)
+                if self.initial_allowed is not None and not any(matches_device(gpu, token) for token in self.initial_allowed):
+                    self.banned[gpu.uuid] = gpu
 
     def available(self, gpu: GPU) -> int:
         reserved = sum(max(0, reservation.memory_mib - gpu.process_memory_mib.get(reservation.pid, 0))
@@ -28,7 +36,7 @@ class MemoryPool:
     def candidates(self, memory_mib: int, cooldown: dict[str, float], quarantined: set[str],
                    now: float, last_gpu: str | None = None) -> list[GPU]:
         reserved = {reservation.gpu_uuid for reservation in self.reservations.values()}
-        devices = eligible(self.devices, self.policy, reserved, cooldown, quarantined, now, memory_mib=0)
+        devices = eligible(self.devices, self.policy, reserved, cooldown, quarantined.union(self.banned), now, memory_mib=0)
         return sorted((gpu for gpu in devices if self.available(gpu) >= memory_mib),
                       key=lambda gpu: (gpu.uuid == last_gpu, self.available(gpu), gpu.index))
 
@@ -40,6 +48,3 @@ class MemoryPool:
 
     def release(self, identifier: int) -> None:
         self.reservations.pop(identifier, None)
-
-    def summary(self) -> str:
-        return ", ".join(f"GPU{gpu.index} available {self.available(gpu) / 1024:g}GiB" for gpu in self.devices)

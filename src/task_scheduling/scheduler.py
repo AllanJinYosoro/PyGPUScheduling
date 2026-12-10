@@ -1,4 +1,4 @@
-from collections import deque
+from collections import Counter, deque
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict, dataclass
@@ -12,8 +12,8 @@ import tempfile
 import time
 from typing import Callable, Iterable, TextIO
 
-from .control import control_socket, serve
-from .gpu import GPU, GPUQueryError, visible_devices
+from .control import ControlError, control_socket, serve
+from .gpu import GPU, GPUQueryError, matches_device
 from .memory import MemoryPool
 from .policy import Scheduling
 from .progress import TaskProgress, WorkerStatus
@@ -56,7 +56,6 @@ class Scheduler:
         self._running: dict[str, RunningTask] = {}
         self._cooldown: dict[str, float] = {}
         self._quarantined: set[str] = set()
-        self._known: set[str] = set()
         self._reconciled: set[str] = set()
         self._session: ExitStack | None = None
         self._lock_fd: int | None = None
@@ -80,10 +79,8 @@ class Scheduler:
             self._lock_fd = session.enter_context(self.store.lock())
             submitted = [record.spec for record in self._records.values()]
             self._records = self.store.load()
-            self.memory = MemoryPool(self.policy)
             self._cooldown.clear()
             self._quarantined.clear()
-            self._known.clear()
             self._next_scan = 0.0
             self._session = session
             self.submit_many(submitted)
@@ -237,6 +234,8 @@ class Scheduler:
         deadline = time.monotonic() + self.policy.wait_seconds
         display_records = [{"status": record.status, "attempts": record.current_attempts}
                            for record in self._records.values()]
+        self.memory = MemoryPool(self.policy)
+        self._next_scan = 0
         self._target = self.policy.max_parallel_tasks
         with control_socket(self.root) as server, TaskProgress(
             display_records, self._target, self.policy.max_retries, label=self.label
@@ -253,7 +252,7 @@ class Scheduler:
                         serve(server, lambda request: self._control(request, progress))
                     self._start_tasks(devices, now)
                     if self._pending() and not self._running:
-                        self._check_wait(now, deadline)
+                        deadline = self._check_wait(now, deadline, can_unban=server is not None)
                     display_records[:] = [{"status": record.status,
                                            "attempts": record.current_attempts} for record in self._records.values()]
                     self._render(progress)
@@ -328,7 +327,6 @@ class Scheduler:
         try:
             devices = self.runtime.discover()
             self.memory.refresh(devices)
-            self._known.update(gpu.uuid for gpu in visible_devices(devices, self.policy))
             self._query_error = ""
             return devices
         except GPUQueryError as error:
@@ -459,27 +457,73 @@ class Scheduler:
     def _control(self, request: dict, progress: TaskProgress) -> dict:
         command = request.get("command")
         interrupted = []
+        cleared = []
+        mode = request.get("mode", "smooth")
+        if command in ("resize", "ban") and mode not in ("smooth", "force"):
+            raise ControlError("Expected mode smooth or force")
         if command == "resize":
             target = request.get("target")
-            mode = request.get("mode", "smooth")
+            if type(target) is not int or target < 1:
+                raise ControlError("Expected a positive target")
             self._target = progress.slots = target
             if mode == "force":
-                while len(self._running) > target:
-                    self._finish_tasks(None, time.monotonic())
-                    if len(self._running) <= target:
-                        break
-                    newest = max(reversed(self._running), key=lambda key: self._running[key].started)
-                    self._event = f"Stopping {newest}"
-                    self._render(progress, stopping=newest)
-                    self._interrupt_running([newest])
-                    self._save()
-                    interrupted.append(newest)
+                interrupted = self._stop_excess(progress, target)
             self._event = f"Resize {mode} target {target}"
             if interrupted:
                 self._event += f" | requeued {', '.join(interrupted)}"
+        elif command == "ban":
+            gpu = self._control_device(request.get("device"))
+            self.memory.banned[gpu.uuid] = gpu
+            if mode == "force":
+                interrupted = self._stop_excess(progress, 0, gpu.uuid)
+        elif command == "unban":
+            all_devices = request.get("all", False)
+            device = request.get("device")
+            if type(all_devices) is not bool or all_devices == (device is not None):
+                raise ControlError("Choose a device or --all")
+            selected = list(self.memory.banned) if all_devices else [self._control_device(device).uuid]
+            cleared = [uuid for uuid in selected if self.memory.banned.pop(uuid, None) is not None]
+            if cleared:
+                self._next_scan = 0
+        elif command != "status":
+            raise ControlError("Unknown control command")
         running = len(self._running)
-        return {"label": self.label, "root": str(self.root), "running": running, "target": self._target,
-                "state": "smooth" if running > self._target else "active", "interrupted": interrupted}
+        counts = Counter(task.gpu.uuid for task in self._running.values() if task.gpu is not None)
+        devices = {**self.memory.banned, **{gpu.uuid: gpu for gpu in self.memory.devices}}
+        result = {"label": self.label, "root": str(self.root), "running": running, "target": self._target,
+                  "state": "smooth" if running > self._target else "active", "interrupted": interrupted,
+                  "gpus": [{"index": gpu.index, "uuid": gpu.uuid, "running": counts[gpu.uuid],
+                            "banned": gpu.uuid in self.memory.banned}
+                           for gpu in sorted(devices.values(), key=lambda gpu: gpu.index)]}
+        if command == "unban":
+            result["unbanned"] = cleared
+        return result
+
+    def _control_device(self, token: str) -> GPU:
+        if not isinstance(token, str) or not token:
+            raise ControlError("Expected a GPU index or GPU- UUID prefix")
+        devices = {gpu.uuid: gpu for gpu in self.memory.devices}
+        if token.startswith("GPU-"):
+            devices = self.memory.banned | devices
+        matches = [gpu for gpu in devices.values() if matches_device(gpu, token)]
+        if len(matches) != 1:
+            raise ControlError(f"Expected one matching GPU for {token!r}, found {len(matches)}")
+        return matches[0]
+
+    def _stop_excess(self, progress: TaskProgress, target: int, uuid: str | None = None) -> list[str]:
+        interrupted = []
+        while True:
+            self._finish_tasks(None, time.monotonic())
+            candidates = [key for key, task in reversed(self._running.items())
+                          if uuid is None or (task.gpu is not None and task.gpu.uuid == uuid)]
+            if len(candidates) <= target:
+                return interrupted
+            newest = max(candidates, key=lambda key: self._running[key].started)
+            self._event = f"Stopping {newest}"
+            self._render(progress, stopping=newest)
+            self._interrupt_running([newest])
+            self._save()
+            interrupted.append(newest)
 
     def _interrupt_running(self, identifiers: list[str]) -> None:
         for identifier in identifiers:
@@ -516,12 +560,16 @@ class Scheduler:
                 record.acknowledged[name] = event_id
                 self._save()
 
-    def _check_wait(self, now: float, deadline: float) -> None:
+    def _check_wait(self, now: float, deadline: float, *, can_unban: bool) -> float:
         self._event = "Waiting for eligible GPUs" + (f": {self._query_error}" if self._query_error else "")
-        if self._known and self._known <= self._quarantined:
+        if self.memory.known and self.memory.known <= self._quarantined:
             raise RuntimeError("All allowed GPUs quarantined; repair GPUs before rerunning")
+        healthy = {gpu.uuid for gpu in self.memory.devices} - self._quarantined
+        if can_unban and not self._query_error and healthy and healthy.issubset(self.memory.banned):
+            return now + self.policy.wait_seconds
         if now > deadline:
             raise TimeoutError("No eligible GPU became available before timeout")
+        return deadline
 
     def _render(self, progress: TaskProgress, stopping: str | None = None) -> None:
         workers = []
@@ -537,4 +585,4 @@ class Scheduler:
                 sum(attempt.status != "interrupted" for attempt in record.current_attempts),
                 state["current"], state["total"], f"{record.spec.name} {'stopping' if identifier == stopping else state['phase']}", running.started,
                 state["unit"], record.spec.resources.memory_mib, self._policy(record).max_retries + 1))
-        progress.render(workers, f"{self.memory.summary()}; {self._event}" if self.memory.devices else self._event, stopping=stopping is not None)
+        progress.render(workers, self._event, stopping=stopping is not None)

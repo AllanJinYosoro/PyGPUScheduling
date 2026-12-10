@@ -122,7 +122,7 @@ scheduler.register_handler("checked", handler)
 
 | 字段 | 默认值及含义 |
 | --- | --- |
-| `allowed_gpus` | `None`，使用所有可见 GPU；可用索引或 `GPU-` UUID 前缀限制 |
+| `allowed_gpus` | `None`，初始开放所有可见 GPU；可用物理索引或 `GPU-` UUID 前缀指定初始开放名单 |
 | `min_free_memory_mib` | 4096，底层 `eligible` 可用性查询的默认门槛；任务自身使用显式资源预算 |
 | `memory_margin_mib` | 0，每卡预留的安全余量 |
 | `max_parallel_tasks` | 3，同时运行的 worker 总数 |
@@ -158,3 +158,19 @@ pygpu-scheduling resize runs/train 3 --mode force
 目标值是当前实例的 CPU 和 GPU worker 总数上限，必须为正整数，仅在本次 run 中生效。扩容后仍按依赖和资源预算派发。默认 smooth 让现有任务自然结束，超过目标时暂停补位。force 从最近启动的尝试开始终止进程组，释放资源并重新排队，保留尝试目录，中断不消耗失败重试。再次执行从新的尝试目录开始，恢复计算进度由业务处理器负责。resize 回执给出处理请求时的运行数、目标和实际中断的任务 ID。
 
 终端总览显示 running 和 target。smooth 等待数等于超过目标的 worker 数，先退出的 worker 先释放位置。存活任务保留 slot 编号，空闲行随目标增减；force 停止任务时显示 stopping。
+
+## 运行时禁用与解禁 GPU
+
+```bash
+pygpu-scheduling status runs/train
+pygpu-scheduling ban runs/train 2
+pygpu-scheduling ban runs/train 2 --mode force
+pygpu-scheduling unban runs/train GPU-abcd
+pygpu-scheduling unban runs/train --all
+```
+
+`allowed_gpus` 指定初始开放名单。调度器首次发现一张可见卡时，按 UUID 记录名单外设备的初始禁令。单卡解禁和 `--all` 均可解除这些禁令，后续刷新保留本次运行的决定。重新运行时重新应用初始名单。父进程的 `CUDA_VISIBLE_DEVICES` 限定可见范围，解禁仍遵守该边界及原有的故障隔离、冷却、显存和独占规则。
+
+命令接受实例 ID 或运行目录，设备接受物理索引、完整 UUID 或唯一的 `GPU-` UUID 前缀。`ban` 立即停止向指定卡派发新任务。默认 `smooth` 允许该卡上已有的 worker 自然结束；`force` 终止本实例在该卡上仍存活的 worker，并重新排队，保留尝试且不计失败重试。全局并发上限照常生效，其他开放卡可接手任务。所有可用卡被禁用时，有待运行的 GPU 任务将等待解禁，期间仍可运行就绪的 CPU 任务。
+
+`status` 的 `gpus` 数组列出设备的物理 `index`、`uuid`、禁用标记 `banned` 和本实例的 worker 数 `running`。纯 CPU 队列不查询 GPU，返回空数组。已禁用的卡暂时消失时保留其记录，可使用 UUID 解禁。`ban --mode force` 的 `interrupted` 列出实际中断的任务 ID。`unban` 的 `unbanned` 列出本次解禁的 UUID，重复解禁返回空数组。

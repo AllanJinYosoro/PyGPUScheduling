@@ -18,7 +18,7 @@ from task_scheduling.gpu import GPU
 root, uuid, budget = sys.argv[1:]
 root = Path(root)
 resources = ResourceRequest("cuda", int(budget))
-policy = Scheduling(max_retries=0, poll_interval_seconds=1, wait_seconds=30)
+policy = Scheduling(require_idle=True, max_retries=0, poll_interval_seconds=1, wait_seconds=30)
 def discover():
     (root / "ready").touch()
     while not (root.parent / "start").exists():
@@ -94,18 +94,17 @@ def test_peer_uses_only_unconsumed_budget():
     device = f"GPU-{uuid.uuid4()}"
     ledger = DeviceLedger(device)
     gpu = GPU(0, device, 12)
-    first = ledger.acquire(lambda: [gpu], "one", 8, 0, False, "one")
+    first = ledger.acquire(lambda: [gpu], "one", 8, 0)
     assert first is not None
-    with first.resources:
+    with first.record:
         first.started(123)
         gpu = GPU(0, device, 8, True, {123: 4})
         with ledger.locked():
-            pending, exclusive = ledger.pending(gpu)
-        assert pending == {"one": 4} and not exclusive
-        assert ledger.acquire(lambda: [gpu], "two", 5, 0, False, "two") is None
-        assert ledger.acquire(lambda: [gpu], "two", 1, 0, True, "two") is None
-        second = ledger.acquire(lambda: [gpu], "two", 4, 0, False, "two")
+            pending = ledger.pending(gpu)
+        assert pending == {"one": 4}
+        assert ledger.acquire(lambda: [gpu], "two", 5, 0) is None
+        second = ledger.acquire(lambda: [gpu], "two", 4, 0)
         assert second is not None
-        second.resources.close()
+        second.record.close()
     with ledger.locked():
-        assert ledger.pending(gpu) == ({}, False)
+        assert ledger.pending(gpu) == {}

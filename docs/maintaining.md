@@ -9,8 +9,8 @@ uv run pytest
 uv run python examples/basic.py
 uv run python examples/artifacts.py
 uv build --no-sources
-uv run --isolated --no-project --with dist/pygpu_scheduling-1.0.0-py3-none-any.whl python scripts/smoke_test.py
-uv run --isolated --no-project --with dist/pygpu_scheduling-1.0.0.tar.gz python scripts/smoke_test.py
+uv run --isolated --no-project --with dist/pygpu_scheduling-1.1.0-py3-none-any.whl python scripts/smoke_test.py
+uv run --isolated --no-project --with dist/pygpu_scheduling-1.1.0.tar.gz python scripts/smoke_test.py
 ```
 
 `uv.lock` 固定开发及 CI 环境，业务仓库维护自己的锁文件。CI 在 Ubuntu 上测试 Python 3.11–3.14，并单独验证 wheel 和 sdist。`check_project.py` 检查语法、无代码注释、核心导入边界、元数据与文档本地链接；`smoke_test.py` 验证安装包的 CPU 依赖顺序、动态任务、任务级配置和产物失效重算。
@@ -28,12 +28,12 @@ uv run --isolated --no-project --with dist/pygpu_scheduling-1.0.0.tar.gz python 
 
 1. 用 `uv version <version>` 更新版本及锁文件，将变化归入带实际日期的版本段。
 2. 完成开发验证，提交并推送 `main`，确认该提交的 [CI](https://github.com/AllanJinYosoro/PyGPUScheduling/actions/workflows/ci.yml) 全部通过。
-3. 检查 tag 与版本一致后创建并推送 tag，以 `1.0.0` 为例：
+3. 检查 tag 与版本一致后创建并推送 tag，以 `1.1.0` 为例：
 
 ```bash
-uv run python scripts/check_release.py v1.0.0
-git tag -a v1.0.0 -m "Release 1.0.0"
-git push origin v1.0.0
+uv run python scripts/check_release.py v1.1.0
+git tag -a v1.1.0 -m "Release 1.1.0"
+git push origin v1.1.0
 ```
 
 4. 确认 [发布工作流](https://github.com/AllanJinYosoro/PyGPUScheduling/actions/workflows/release.yml) 成功，再从 PyPI 独立安装对应版本运行 `scripts/smoke_test.py`，核对 PyPI 的版本、文件及仓库链接。更新本页交接状态。
@@ -64,14 +64,14 @@ git push origin v1.0.0
 声明版本依赖：
 
 ```bash
-uv add "pygpu-scheduling>=1.0.0,<2.0.0"
+uv add "pygpu-scheduling>=1.1.0,<2.0.0"
 uv sync --locked
 ```
 
 也可使用已发布的固定 GitHub tag：
 
 ```bash
-uv add git+https://github.com/AllanJinYosoro/PyGPUScheduling.git --tag v1.0.0
+uv add git+https://github.com/AllanJinYosoro/PyGPUScheduling.git --tag v1.1.0
 ```
 
 联调时使用 `uv add --editable ../PyGPUScheduling`，提交业务仓库前恢复远程版本依赖，一同提交 `pyproject.toml` 与 `uv.lock`。迁移旧 `task-scheduling` 依赖时先移除旧分发包，避免两个包同时提供 `task_scheduling` 导入名；业务适配层留在调用方仓库。

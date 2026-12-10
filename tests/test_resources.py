@@ -7,15 +7,15 @@ from task_scheduling.gpu import GPU, GPUQueryError, discover, eligible, visible_
 from task_scheduling.memory import MemoryPool
 
 
-def test_visibility_and_idle_policy(monkeypatch):
+def test_visibility_and_legacy_idle_setting(monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,GPU-b")
     devices = [GPU(0, "GPU-a", 6000), GPU(1, "GPU-b", 8000, True), GPU(2, "GPU-c", 9000)]
-    policy = Scheduling(require_idle=True)
+    policy = Scheduling.from_settings({"require_idle": True})
     assert [gpu.uuid for gpu in visible_devices(devices, policy)] == ["GPU-a", "GPU-b"]
-    assert [gpu.uuid for gpu in eligible(devices, policy, set(), {}, set(), 0)] == ["GPU-a"]
-    assert not eligible(devices, policy, {"GPU-a"}, {}, set(), 0)
-    assert not eligible(devices, policy, set(), {"GPU-a": 10}, set(), 0)
-    assert not eligible(devices, policy, set(), {}, {"GPU-a"}, 0)
+    assert [gpu.uuid for gpu in eligible(devices, policy, {}, set(), 0)] == ["GPU-b", "GPU-a"]
+    assert [gpu.uuid for gpu in eligible(devices, policy, {"GPU-a": 10}, set(), 0)] == ["GPU-b"]
+    assert [gpu.uuid for gpu in eligible(devices, policy, {}, {"GPU-a"}, 0)] == ["GPU-b"]
+    assert Scheduling(require_idle=1) == Scheduling()
 
 
 @pytest.mark.parametrize("reported,expected", [("2048", 2048), ("[N/A]", 0)])
@@ -65,7 +65,7 @@ def test_reservations_cover_startup_and_actual_growth(monkeypatch):
     assert not pool.reservations
 
 
-def test_smallest_fitting_card_and_exclusive_reservation(monkeypatch):
+def test_smallest_fitting_card_reservation(monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     pool = MemoryPool(Scheduling(memory_margin_mib=1024, allowed_gpus=(0, 1)))
     devices = [GPU(0, "GPU-small", 5120), GPU(1, "GPU-large", 12288), GPU(2, "GPU-hidden", 8192)]
@@ -75,16 +75,10 @@ def test_smallest_fitting_card_and_exclusive_reservation(monkeypatch):
     assert [gpu.uuid for gpu in pool.candidates(4096, {}, set(), 0)] == ["GPU-large"]
     assert not pool.candidates(4096, {"GPU-large": 10}, set(), 0)
     assert not pool.candidates(4096, {}, {"GPU-large"}, 0)
-    exclusive = MemoryPool(Scheduling(require_idle=True))
-    exclusive.refresh([devices[1]])
-    exclusive.reserve(0, devices[1], 4096)
-    assert not exclusive.candidates(4096, {}, set(), 0)
-    exclusive.release(0)
-    assert exclusive.candidates(4096, {}, set(), 0)
 
 
 @pytest.mark.parametrize("settings", [
-    {"max_parallel_tasks": 0}, {"require_idle": 1}, {"allowed_gpus": []},
+    {"max_parallel_tasks": 0}, {"allowed_gpus": []},
     {"max_retries": -1}, {"poll_interval_seconds": 0}, {"memory_margin_mib": True},
     {"model_memory_mib": {"anything": 1024}},
 ])

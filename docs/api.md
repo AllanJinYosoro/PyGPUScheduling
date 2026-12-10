@@ -126,7 +126,6 @@ scheduler.register_handler("checked", handler)
 | `min_free_memory_mib` | 4096，底层 `eligible` 可用性查询的默认门槛；任务自身使用显式资源预算 |
 | `memory_margin_mib` | 0，每卡预留的安全余量 |
 | `max_parallel_tasks` | 3，同时运行的 worker 总数 |
-| `require_idle` | `False`，允许共享 GPU；`True` 要求空闲卡并使用独占锁 |
 | `max_retries` | 3，可重试失败后的额外尝试次数 |
 | `poll_interval_seconds` | 10，GPU 查询间隔 |
 | `gpu_cooldown_seconds` | 60，GPU 普通失败后的冷却时间 |
@@ -169,7 +168,7 @@ pygpu-scheduling unban runs/train GPU-abcd
 pygpu-scheduling unban runs/train --all
 ```
 
-`allowed_gpus` 指定初始开放名单。调度器首次发现一张可见卡时，按 UUID 记录名单外设备的初始禁令。单卡解禁和 `--all` 均可解除这些禁令，后续刷新保留本次运行的决定。重新运行时重新应用初始名单。父进程的 `CUDA_VISIBLE_DEVICES` 限定可见范围，解禁仍遵守该边界及原有的故障隔离、冷却、显存和独占规则。
+`allowed_gpus` 指定初始开放名单。调度器首次发现一张可见卡时，按 UUID 记录名单外设备的初始禁令。单卡解禁和 `--all` 均可解除这些禁令，后续刷新保留本次运行的决定。重新运行时重新应用初始名单。父进程的 `CUDA_VISIBLE_DEVICES` 限定可见范围，解禁仍遵守该边界及原有的故障隔离、冷却和显存预算规则。
 
 命令接受实例 ID 或运行目录，设备接受物理索引、完整 UUID 或唯一的 `GPU-` UUID 前缀。`ban` 立即停止向指定卡派发新任务。默认 `smooth` 允许该卡上已有的 worker 自然结束；`force` 终止本实例在该卡上仍存活的 worker，并重新排队，保留尝试且不计失败重试。全局并发上限照常生效，其他开放卡可接手任务。所有可用卡被禁用时，有待运行的 GPU 任务将等待解禁，期间仍可运行就绪的 CPU 任务。
 
@@ -179,6 +178,6 @@ pygpu-scheduling unban runs/train --all
 
 同机同用户且共享宿主机 `/tmp` 的调度器按 GPU UUID 自动共享显存预留。实例 ID、运行目录及 `lock_namespace` 可以不同。该机制独立于 CLI 控制套接字。每次启动前持有短期的逐卡准入锁，重新查询显存、核对所有活跃预留并登记本次预算。预算不足时继续尝试其他卡或保持 pending，遵循队列的资源等待超时。尚未启动的任务不产生尝试记录。
 
-正常结束、失败、强制中断或启动失败都会释放对应预留。worker 继承预留文件锁，调度器意外退出后，仍在运行的 worker 继续占用预算。最后一个持有者退出即释放锁，下次准入或状态查询会回收该记录。独占任务仍要求空闲卡；并行共享任务按各自预算准入。旧版本实例只参与原有设备锁协议，要共享启动前的显存预留，协作双方均需升级。
+正常结束、失败、强制中断或启动失败都会释放对应预留。worker 继承预留文件锁，调度器意外退出后，仍在运行的 worker 继续占用预算。最后一个持有者退出即释放锁，下次准入或状态查询会回收该记录。任务按各自预算共享 GPU。旧配置中的 `require_idle` 会被接受并忽略。要共享启动前的显存预留，协作双方均需升级到 1.1.0 或更新版本。
 
 `status` 的逐卡结果提供 `local_pending_mib`（本实例尚未实际占用的预留）、`peer_pending_mib`（其他实例的同类预留）及 `available_mib`（扣除预留与本实例安全余量后的显存估计）。这些字段根据最近一次设备采样和当前活跃预留计算。

@@ -38,8 +38,7 @@ class MemoryPool:
 
     def candidates(self, memory_mib: int, cooldown: dict[str, float], quarantined: set[str],
                    now: float, last_gpu: str | None = None) -> list[GPU]:
-        reserved = {reservation.gpu_uuid for reservation in self.reservations.values()}
-        devices = eligible(self.devices, self.policy, reserved, cooldown, quarantined.union(self.banned), now, memory_mib=0)
+        devices = eligible(self.devices, self.policy, cooldown, quarantined.union(self.banned), now, memory_mib=0)
         return sorted((gpu for gpu in devices if self.available(gpu) >= memory_mib),
                       key=lambda gpu: (gpu.uuid == last_gpu, self.available(gpu), gpu.index))
 

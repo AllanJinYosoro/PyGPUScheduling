@@ -91,12 +91,11 @@ def visible_devices(devices: list[GPU], policy: Scheduling) -> list[GPU]:
     return result
 
 
-def eligible(devices: list[GPU], policy: Scheduling, reserved: set[str],
+def eligible(devices: list[GPU], policy: Scheduling,
              cooldown: dict[str, float], quarantined: set[str], now: float,
              memory_mib: int | None = None) -> list[GPU]:
     minimum = policy.min_free_memory_mib if memory_mib is None else memory_mib
     result = [gpu for gpu in visible_devices(devices, policy)
               if gpu.uuid not in quarantined
-              and cooldown.get(gpu.uuid, 0) <= now and gpu.free_mib > minimum
-              and not (policy.require_idle and (gpu.busy or gpu.uuid in reserved))]
+              and cooldown.get(gpu.uuid, 0) <= now and gpu.free_mib > minimum]
     return sorted(result, key=lambda gpu: (-gpu.free_mib, gpu.index))

@@ -393,7 +393,7 @@ class Scheduler:
             try:
                 lease = DeviceLedger(gpu.uuid).acquire(
                     self.runtime.discover, self._instance_id, record.spec.resources.memory_mib,
-                    self.policy.memory_margin_mib, self.policy.require_idle, self.lock_namespace,
+                    self.policy.memory_margin_mib,
                 )
             except GPUQueryError as error:
                 self._query_error = str(error)
@@ -430,7 +430,7 @@ class Scheduler:
             command = self._handler(record).prepare(self._context(record))
             inherited = (*self.inherited_fds, self._lock_fd)
             if lease is not None:
-                inherited = (*inherited, lease.record.fileno(), lease.legacy.fileno())
+                inherited = (*inherited, lease.record.fileno())
             process = self.runtime.launch(command, directory, gpu, inherited)
             record.attempts[-1].pid = process.pid
             if gpu is not None:
@@ -442,7 +442,7 @@ class Scheduler:
                 self.runtime.stop(process)
             self.memory.release(record.sequence)
             if lease is not None:
-                lease.resources.close()
+                lease.record.close()
             record.status = "pending"
             record.attempts[-1].status = "interrupted"
             raise
@@ -453,7 +453,7 @@ class Scheduler:
     def _release(self, identifier: str, running: RunningTask) -> None:
         self.memory.release(self._records[identifier].sequence)
         if running.lease is not None:
-            running.lease.resources.close()
+            running.lease.record.close()
         del self._running[identifier]
 
     def _control(self, request: dict, progress: TaskProgress) -> dict:
@@ -502,7 +502,7 @@ class Scheduler:
                 gpu = devices[row["uuid"]]
                 ledger = DeviceLedger(gpu.uuid)
                 with ledger.locked():
-                    pending, _ = ledger.pending(gpu)
+                    pending = ledger.pending(gpu)
                 own = pending[self._instance_id]
                 row.update(local_pending_mib=own, peer_pending_mib=pending.total() - own,
                            available_mib=max(0, gpu.free_mib - self.policy.memory_margin_mib - pending.total()))

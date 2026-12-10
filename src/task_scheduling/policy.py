@@ -1,4 +1,4 @@
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 
 
 def integer(value: int, name: str, minimum: int = 0) -> None:
@@ -28,21 +28,19 @@ class Scheduling:
     min_free_memory_mib: int = 4096
     memory_margin_mib: int = 0
     max_parallel_tasks: int = 3
-    require_idle: bool = False
+    require_idle: InitVar[object] = False
     max_retries: int = 3
     poll_interval_seconds: int = 10
     gpu_cooldown_seconds: int = 60
     task_timeout_seconds: int = 0
     wait_seconds: int = 3600
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, require_idle: object) -> None:
         for name in ("min_free_memory_mib", "memory_margin_mib", "max_retries",
                      "gpu_cooldown_seconds", "task_timeout_seconds"):
             integer(getattr(self, name), name)
         for name in ("max_parallel_tasks", "poll_interval_seconds", "wait_seconds"):
             integer(getattr(self, name), name, 1)
-        if type(self.require_idle) is not bool:
-            raise ValueError("require_idle must be a boolean")
         if self.allowed_gpus is not None:
             allowed = self.allowed_gpus
             if not isinstance(allowed, (list, tuple)) or not allowed:

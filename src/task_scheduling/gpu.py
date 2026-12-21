@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import csv
 import io
 import os
@@ -18,6 +18,7 @@ class GPU:
     free_mib: int
     busy: bool = False
     process_memory_mib: dict[int, int] = field(default_factory=dict)
+    utilization_percent: int | None = None
 
 
 def _query(fields: str, kind: str) -> str:
@@ -50,14 +51,25 @@ def _process_memory() -> dict[str, dict[int, int]]:
     return processes
 
 
+def _utilization(value: str) -> int | None:
+    try:
+        percent = int(value)
+    except ValueError:
+        return None
+    return percent if 0 <= percent <= 100 else None
+
+
 def discover() -> list[GPU]:
     before = _process_memory()
     devices = []
-    for row in csv.reader(io.StringIO(_query("index,uuid,memory.free", "gpu"))):
+    for row in csv.reader(io.StringIO(_query("index,uuid,memory.free,utilization.gpu", "gpu"))):
         try:
-            index, uuid, free = [part.strip() for part in row]
+            if len(row) not in (3, 4):
+                continue
+            index, uuid, free = [part.strip() for part in row[:3]]
+            utilization = _utilization(row[3]) if len(row) == 4 else None
             if uuid.startswith("GPU-"):
-                devices.append(GPU(int(index), uuid, int(free)))
+                devices.append(GPU(int(index), uuid, int(free), utilization_percent=utilization))
         except (ValueError, TypeError):
             continue
     if not devices:
@@ -68,7 +80,7 @@ def discover() -> list[GPU]:
         first = before.get(gpu.uuid, {})
         last = after.get(gpu.uuid, {})
         usage = {pid: min(used, last.get(pid, 0)) for pid, used in first.items()}
-        result.append(GPU(gpu.index, gpu.uuid, gpu.free_mib, bool(first or last), usage))
+        result.append(replace(gpu, busy=bool(first or last), process_memory_mib=usage))
     return result
 
 

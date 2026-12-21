@@ -85,3 +85,43 @@ def test_smallest_fitting_card_reservation(monkeypatch):
 def test_invalid_resource_policy(settings):
     with pytest.raises(ValueError):
         Scheduling.from_settings(settings)
+
+
+@pytest.mark.parametrize("reported,expected", [
+    ("0", 0), ("100", 100), ("[Not Supported]", None), ("[N/A]", None), ("-1", None), ("101", None),
+])
+def test_utilization_query(monkeypatch, reported, expected):
+    def query(fields, kind):
+        if kind == "compute-apps":
+            return "GPU-a, 123, 2048\n"
+        assert fields == "index,uuid,memory.free,utilization.gpu"
+        return f"0, GPU-a, 8192, {reported}\n"
+
+    monkeypatch.setattr("task_scheduling.gpu._query", query)
+    gpu, = discover()
+    assert gpu.utilization_percent == expected
+    assert gpu.process_memory_mib == {123: 2048}
+
+
+def test_gpu_utilization_ranking(monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    pool = MemoryPool(Scheduling(memory_margin_mib=1024))
+    pool.refresh([
+        GPU(0, "GPU-busy", 5200, utilization_percent=100),
+        GPU(1, "GPU-low", 9000, utilization_percent=10),
+        GPU(2, "GPU-fit", 6000, utilization_percent=14),
+        GPU(3, "GPU-small", 5000, utilization_percent=0),
+        GPU(4, "GPU-unknown", 5120),
+    ])
+    assert [gpu.index for gpu in pool.candidates(4096, {}, set(), 0)] == [2, 1, 0, 4]
+    assert pool.candidates(4096, {}, set(), 0, "GPU-fit")[0].index == 1
+
+
+def test_utilization_window_by_uuid(monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    pool = MemoryPool(Scheduling(memory_margin_mib=0))
+    for index, (sample, expected) in enumerate([(100, "b"), (0, "b"), (0, "b"), (0, "a"),
+                                               (None, "b"), (100, "b")]):
+        pool.refresh([GPU(index % 2, "GPU-a", 9000, utilization_percent=sample),
+                      GPU(1 - index % 2, "GPU-b", 6000, utilization_percent=30)])
+        assert pool.candidates(4096, {}, set(), 0)[0].uuid == f"GPU-{expected}"
